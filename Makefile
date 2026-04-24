@@ -1,8 +1,8 @@
-OS ?= $(shell go env GOOS)
-ARCH ?= $(shell go env GOARCH)
+OS ?= $(shell go env GOOS 2>/dev/null || uname -s | tr '[:upper:]' '[:lower:]')
+ARCH ?= $(shell go env GOARCH 2>/dev/null || uname -m | sed 's/x86_64/amd64/;s/aarch64\|arm64/arm64/')
 ALL_PLATFORM = linux/amd64,linux/arm/v7,linux/arm64
 
-BUILD_DATE ?= $(shell date -Is)
+BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 
 GOPATH ?= $(GOPATH)
 

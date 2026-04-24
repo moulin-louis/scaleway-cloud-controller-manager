@@ -1,0 +1,125 @@
+# Development deployment of the CCM for use with kind.
+# - runs only the load balancer controller (skips node/lifecycle controllers)
+# - enables debug verbosity (--v=4 shows DNS and cert reconciliation logs)
+# - uses imagePullPolicy: Never so kind uses the locally loaded image
+#
+# Usage:
+#   make docker-build
+#   docker tag scaleway/scaleway-cloud-controller-manager:$(git rev-parse HEAD)-arm64 \
+#              scaleway/scaleway-cloud-controller-manager:dev
+#   kind load docker-image scaleway/scaleway-cloud-controller-manager:dev
+#   kubectl apply -f examples/k8s-scaleway-secret.yml
+#   kubectl apply -f examples/k8s-scaleway-ccm-dev.yml
+#
+#   # Silence node provider-ID format errors (kind nodes aren't Scaleway instances):
+#   kubectl patch node kind-control-plane \
+#     -p '{"spec":{"providerID":"scaleway://instance/fr-par-1/00000000-0000-0000-0000-000000000000"}}'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scaleway-cloud-controller-manager
+  namespace: kube-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: scaleway-cloud-controller-manager
+  template:
+    metadata:
+      labels:
+        app: scaleway-cloud-controller-manager
+    spec:
+      dnsPolicy: Default
+      hostNetwork: true
+      serviceAccountName: cloud-controller-manager
+      tolerations:
+        - key: "node.cloudprovider.kubernetes.io/uninitialized"
+          value: "true"
+          effect: "NoSchedule"
+        - key: "CriticalAddonsOnly"
+          operator: "Exists"
+        - key: "node-role.kubernetes.io/master"
+          effect: NoSchedule
+        - key: "node-role.kubernetes.io/control-plane"
+          effect: NoSchedule
+      containers:
+        - name: scaleway-cloud-controller-manager
+          image: scaleway/scaleway-cloud-controller-manager:dev
+          imagePullPolicy: Never
+          args:
+            - --cloud-provider=scaleway
+            - --leader-elect=false
+            - --allow-untagged-cloud
+            - --controllers=service-lb-controller
+            - --v=4
+          resources:
+            requests:
+              cpu: 100m
+              memory: 50Mi
+          envFrom:
+            - secretRef:
+                name: scaleway-secret
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cloud-controller-manager
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: system:cloud-controller-manager
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["*"]
+  - apiGroups: [""]
+    resources: ["nodes/status"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["services/status"]
+    verbs: ["list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    verbs: ["create", "get", "list", "watch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: system:cloud-controller-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:cloud-controller-manager
+subjects:
+  - kind: ServiceAccount
+    name: cloud-controller-manager
+    namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: system:cloud-controller-manager
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: extension-apiserver-authentication-reader
+subjects:
+  - kind: ServiceAccount
+    name: cloud-controller-manager
+    namespace: kube-system

@@ -1,6 +1,6 @@
 # Here is an example about how to run cloud-controller-manager with docker-compose. This is a template!
 # To generate an access/secret, see https://www.scaleway.com/en/docs/generate-an-api-token/
-version: '3.3'
+version: "3.3"
 
 services:
   ccm:
@@ -17,9 +17,9 @@ services:
     restart: always
     environment:
       # Edit these variables:
-      SCW_ACCESS_KEY: "YOUR-ACCESS-KEY"
-      SCW_SECRET_KEY: "YOUR-SECRET-KEY"
+      SCW_ACCESS_KEY: "REDACTED"
+      SCW_SECRET_KEY: "REDACTED"
       # Project ID could also be an Organization ID
-      SCW_DEFAULT_PROJECT_ID: "YOUR-PROJECT-ID"
+      SCW_DEFAULT_PROJECT_ID: "REDACTED"
       # Region is where your loadbalancer will be created, ex: fr-par, nl-ams
       SCW_DEFAULT_REGION: "fr-par"

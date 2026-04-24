@@ -1,0 +1,28 @@
+# Simple LoadBalancer service to verify the CCM creates a Scaleway LB.
+# Apply and watch: kubectl get svc test-lb -w
+# Clean up:        kubectl delete -f examples/test-loadbalancer.yml
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: test-lb
+spec:
+  type: LoadBalancer
+  ports:
+  - port: 80
+    targetPort: 80
+---
+# LoadBalancer with DNS annotation — the CCM will create an A record in your
+# Scaleway DNS zone pointing to the LB's public IP.
+# Replace test-lb.example.com with a FQDN inside a zone you own in Scaleway DNS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: test-lb-dns
+  annotations:
+    service.beta.kubernetes.io/scw-loadbalancer-dns-name: "test-lb.example.com"
+spec:
+  type: LoadBalancer
+  ports:
+  - port: 80
+    targetPort: 80

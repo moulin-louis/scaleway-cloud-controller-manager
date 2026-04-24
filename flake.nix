@@ -19,13 +19,16 @@
             git
             gh
             kubectl
+            kind
             delve   # go debugger
+	    fish
           ];
 
           shellHook = ''
             echo "scaleway-cloud-controller-manager dev shell"
             echo "  go:            $(go version)"
             echo "  golangci-lint: $(golangci-lint version --short 2>/dev/null)"
+	    exec fish
           '';
         };
       }
