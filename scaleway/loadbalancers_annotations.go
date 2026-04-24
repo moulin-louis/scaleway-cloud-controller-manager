@@ -247,6 +247,31 @@ const (
 	// (for instance "80,443"). When enabled for a port, the health check will use the service's healthCheckNodePort
 	// instead of the regular NodePort, overriding any other health check configuration.
 	serviceAnnotationLoadBalancerHealthCheckFromService = "service.beta.kubernetes.io/scw-loadbalancer-health-check-from-service"
+
+	// serviceAnnotationLoadBalancerDNSName is the annotation to publish a DNS record for the load balancer.
+	// When set, the CCM creates or updates an A record in Scaleway DNS pointing to the LB's public IP.
+	// The value must be a fully-qualified domain name, e.g. "my-app.example.com".
+	serviceAnnotationLoadBalancerDNSName = "service.beta.kubernetes.io/scw-loadbalancer-dns-name"
+
+	// serviceAnnotationLoadBalancerDNSZone is the annotation to explicitly set the DNS zone to use for
+	// the dns-name annotation. If not set, the CCM auto-detects the zone via the Scaleway DNS API.
+	serviceAnnotationLoadBalancerDNSZone = "service.beta.kubernetes.io/scw-loadbalancer-dns-zone"
+
+	// serviceAnnotationLoadBalancerDNSProjectID is the annotation to specify the Scaleway project ID
+	// that owns the DNS zone. Useful when DNS zones are managed in a different project than the cluster.
+	// Falls back to the SCW_DNS_PROJECT_ID environment variable, then the cluster's own project.
+	serviceAnnotationLoadBalancerDNSProjectID = "service.beta.kubernetes.io/scw-loadbalancer-dns-project-id"
+
+	// serviceAnnotationLoadBalancerDNSCleanup controls whether the DNS A record should be deleted when
+	// the service is deleted. Default is "true". Set to "false" to keep the record after deletion.
+	serviceAnnotationLoadBalancerDNSCleanup = "service.beta.kubernetes.io/scw-loadbalancer-dns-cleanup"
+
+	// serviceAnnotationLoadBalancerTLSFromDNS is the annotation to automatically provision a Let's Encrypt
+	// TLS certificate for the dns-name and attach it to all frontends.
+	// Requires serviceAnnotationLoadBalancerDNSName. Only works on public load balancers.
+	// See Scaleway documentation for Let's Encrypt restrictions (no private LBs, no port-80 TCP backends,
+	// no wildcard domains).
+	serviceAnnotationLoadBalancerTLSFromDNS = "service.beta.kubernetes.io/scw-loadbalancer-tls-from-dns"
 )
 
 func getLoadBalancerID(service *v1.Service) (scw.Zone, string, error) {
@@ -1120,4 +1145,37 @@ func getSSLCompatibilityLevel(service *v1.Service) (scwlb.SSLCompatibilityLevel,
 	}
 
 	return level, nil
+}
+
+func getDNSName(service *v1.Service) string {
+	return service.Annotations[serviceAnnotationLoadBalancerDNSName]
+}
+
+func getDNSZoneOverride(service *v1.Service) string {
+	return service.Annotations[serviceAnnotationLoadBalancerDNSZone]
+}
+
+// getDNSProjectID returns the Scaleway project ID to use for DNS operations.
+// Resolution order: annotation > defaultProjectID (from SCW_DNS_PROJECT_ID env var) > "" (SDK default).
+func getDNSProjectID(service *v1.Service, defaultProjectID string) string {
+	if id := service.Annotations[serviceAnnotationLoadBalancerDNSProjectID]; id != "" {
+		return id
+	}
+	return defaultProjectID
+}
+
+func isDNSCleanupEnabled(service *v1.Service) (bool, error) {
+	val, ok := service.Annotations[serviceAnnotationLoadBalancerDNSCleanup]
+	if !ok || val == "" {
+		return true, nil
+	}
+	return strconv.ParseBool(val)
+}
+
+func isTLSFromDNSEnabled(service *v1.Service) (bool, error) {
+	val, ok := service.Annotations[serviceAnnotationLoadBalancerTLSFromDNS]
+	if !ok || val == "" {
+		return false, nil
+	}
+	return strconv.ParseBool(val)
 }

@@ -637,7 +637,7 @@ func TestServicePortToFrontend(t *testing.T) {
 
 	for _, tt := range matrix {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := servicePortToFrontend(tt.service, &scwlb.LB{ID: "lbid"}, v1.ServicePort{Port: 1234, Protocol: v1.ProtocolTCP})
+			got, err := servicePortToFrontend(tt.service, &scwlb.LB{ID: "lbid"}, v1.ServicePort{Port: 1234, Protocol: v1.ProtocolTCP}, "")
 			if tt.wantErr != (err != nil) {
 				t.Errorf("got error: %s, expected: %v", err, tt.wantErr)
 				return
@@ -2622,7 +2622,7 @@ func TestServiceToLB_UDPPortsIgnored(t *testing.T) {
 		},
 	}
 
-	frontends, backends, err := serviceToLB(service, &scwlb.LB{ID: "test-lb"}, []string{"10.0.0.1"})
+	frontends, backends, err := serviceToLB(service, &scwlb.LB{ID: "test-lb"}, []string{"10.0.0.1"}, "")
 	if err != nil {
 		t.Fatalf("serviceToLB() error = %v", err)
 	}

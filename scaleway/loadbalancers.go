@@ -32,6 +32,7 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 
+	scwdomain "github.com/scaleway/scaleway-sdk-go/api/domain/v2beta1"
 	scwipam "github.com/scaleway/scaleway-sdk-go/api/ipam/v1"
 	scwlb "github.com/scaleway/scaleway-sdk-go/api/lb/v1"
 	scwvpc "github.com/scaleway/scaleway-sdk-go/api/vpc/v2"
@@ -44,9 +45,18 @@ type loadbalancers struct {
 	api           LoadBalancerAPI
 	ipam          IPAMAPI
 	vpc           VPCAPI
+	domain        DomainAPI
 	client        *client // for patcher
 	defaultLBType string
 	pnID          string
+	dnsProjectID  string // from SCW_DNS_PROJECT_ID env var
+}
+
+// DomainAPI is the interface for Scaleway DNS operations used by the CCM.
+type DomainAPI interface {
+	ListDNSZones(req *scwdomain.ListDNSZonesRequest, opts ...scw.RequestOption) (*scwdomain.ListDNSZonesResponse, error)
+	ListDNSZoneRecords(req *scwdomain.ListDNSZoneRecordsRequest, opts ...scw.RequestOption) (*scwdomain.ListDNSZoneRecordsResponse, error)
+	UpdateDNSZoneRecords(req *scwdomain.UpdateDNSZoneRecordsRequest, opts ...scw.RequestOption) (*scwdomain.UpdateDNSZoneRecordsResponse, error)
 }
 
 type VPCAPI interface {
@@ -79,6 +89,9 @@ type LoadBalancerAPI interface {
 	ListLBPrivateNetworks(req *scwlb.ZonedAPIListLBPrivateNetworksRequest, opts ...scw.RequestOption) (*scwlb.ListLBPrivateNetworksResponse, error)
 	AttachPrivateNetwork(req *scwlb.ZonedAPIAttachPrivateNetworkRequest, opts ...scw.RequestOption) (*scwlb.PrivateNetwork, error)
 	DetachPrivateNetwork(req *scwlb.ZonedAPIDetachPrivateNetworkRequest, opts ...scw.RequestOption) error
+	ListCertificates(req *scwlb.ZonedAPIListCertificatesRequest, opts ...scw.RequestOption) (*scwlb.ListCertificatesResponse, error)
+	CreateCertificate(req *scwlb.ZonedAPICreateCertificateRequest, opts ...scw.RequestOption) (*scwlb.Certificate, error)
+	DeleteCertificate(req *scwlb.ZonedAPIDeleteCertificateRequest, opts ...scw.RequestOption) error
 }
 
 func newLoadbalancers(client *client, defaultLBType, pnID string) *loadbalancers {
@@ -90,9 +103,11 @@ func newLoadbalancers(client *client, defaultLBType, pnID string) *loadbalancers
 		api:           scwlb.NewZonedAPI(client.scaleway),
 		ipam:          scwipam.NewAPI(client.scaleway),
 		vpc:           scwvpc.NewAPI(client.scaleway),
+		domain:        scwdomain.NewAPI(client.scaleway),
 		client:        client,
 		defaultLBType: lbType,
 		pnID:          pnID,
+		dnsProjectID:  os.Getenv("SCW_DNS_PROJECT_ID"),
 	}
 }
 
@@ -261,6 +276,26 @@ func (l *loadbalancers) EnsureLoadBalancerDeleted(ctx context.Context, clusterNa
 	if err != nil {
 		klog.Errorf("invalid value for annotation %s", serviceAnnotationLoadBalancerExternallyManaged)
 		return fmt.Errorf("invalid value for annotation %s: expected boolean", serviceAnnotationLoadBalancerExternallyManaged)
+	}
+
+	// Clean up managed TLS certificate before deleting the LB.
+	if err := l.deleteManagedCertificate(ctx, service, lb); err != nil {
+		klog.Warningf("failed to delete managed TLS certificate for service %s/%s: %v", service.Namespace, service.Name, err)
+	}
+
+	// Clean up DNS record if the annotation is set and cleanup is not disabled.
+	if getDNSName(service) != "" {
+		cleanup, err := isDNSCleanupEnabled(service)
+		if err != nil {
+			klog.Warningf("invalid value for annotation %s on service %s/%s: %v",
+				serviceAnnotationLoadBalancerDNSCleanup, service.Namespace, service.Name, err)
+			cleanup = true
+		}
+		if cleanup {
+			if err := l.deleteDNSRecord(ctx, service); err != nil {
+				klog.Warningf("failed to delete DNS record for service %s/%s: %v", service.Namespace, service.Name, err)
+			}
+		}
 	}
 
 	if lbExternallyManaged {
@@ -636,7 +671,12 @@ func (l *loadbalancers) updateLoadBalancer(ctx context.Context, loadbalancer *sc
 		return fmt.Errorf("error listing backend for load balancer %s: %v", loadbalancer.ID, err)
 	}
 
-	svcFrontends, svcBackends, err := serviceToLB(service, loadbalancer, targetIPs)
+	dnsCertID, err := l.reconcileDNSAndCert(ctx, service, loadbalancer)
+	if err != nil {
+		return fmt.Errorf("failed to reconcile DNS/TLS for loadbalancer %s: %v", loadbalancer.ID, err)
+	}
+
+	svcFrontends, svcBackends, err := serviceToLB(service, loadbalancer, targetIPs, dnsCertID)
 	if err != nil {
 		return fmt.Errorf("failed to convert service to frontend and backends on loadbalancer %s: %v", loadbalancer.ID, err)
 	}
@@ -1080,8 +1120,9 @@ func filterNodes(service *v1.Service, nodes []*v1.Node) []*v1.Node {
 	return targetNodes
 }
 
-// servicePortToFrontend converts a specific port of a service definition to a load balancer frontend
-func servicePortToFrontend(service *v1.Service, loadbalancer *scwlb.LB, port v1.ServicePort) (*scwlb.Frontend, error) {
+// servicePortToFrontend converts a specific port of a service definition to a load balancer frontend.
+// dnsCertID is the ID of the auto-managed Let's Encrypt certificate (may be "").
+func servicePortToFrontend(service *v1.Service, loadbalancer *scwlb.LB, port v1.ServicePort, dnsCertID string) (*scwlb.Frontend, error) {
 	timeoutClient, err := getTimeoutClient(service)
 	if err != nil {
 		return nil, fmt.Errorf("error getting %s annotation for loadbalancer %s: %v",
@@ -1091,6 +1132,9 @@ func servicePortToFrontend(service *v1.Service, loadbalancer *scwlb.LB, port v1.
 	certificateIDs, err := getCertificateIDs(service, port.Port)
 	if err != nil {
 		return nil, fmt.Errorf("error getting certificate IDs for loadbalancer %s: %v", loadbalancer.ID, err)
+	}
+	if dnsCertID != "" {
+		certificateIDs = append(certificateIDs, dnsCertID)
 	}
 
 	connectionRateLimit, err := getConnectionRateLimit(service)
@@ -1331,7 +1375,9 @@ func servicePortToBackend(service *v1.Service, loadbalancer *scwlb.LB, port v1.S
 }
 
 // serviceToLB converts a service definition to a list of load balancer frontends and backends
-func serviceToLB(service *v1.Service, loadbalancer *scwlb.LB, nodeIPs []string) (map[int32]*scwlb.Frontend, map[int32]*scwlb.Backend, error) {
+// serviceToLB converts a service definition to frontend and backend specs.
+// dnsCertID is the auto-managed certificate ID to include in every frontend (may be "").
+func serviceToLB(service *v1.Service, loadbalancer *scwlb.LB, nodeIPs []string, dnsCertID string) (map[int32]*scwlb.Frontend, map[int32]*scwlb.Backend, error) {
 	tcpFrontends := map[int32]*scwlb.Frontend{}
 	tcpBackends := map[int32]*scwlb.Backend{}
 
@@ -1341,7 +1387,7 @@ func serviceToLB(service *v1.Service, loadbalancer *scwlb.LB, nodeIPs []string) 
 			continue
 		}
 
-		tcpFrontend, err := servicePortToFrontend(service, loadbalancer, port)
+		tcpFrontend, err := servicePortToFrontend(service, loadbalancer, port, dnsCertID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to prepare frontend for port %d: %v", port.Port, err)
 		}

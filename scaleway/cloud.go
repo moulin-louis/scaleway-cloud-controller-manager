@@ -53,6 +53,11 @@ const (
 	loadBalancerDefaultTypeEnv = "LB_DEFAULT_TYPE"
 
 	privateNetworkID = "PN_ID"
+
+	// dnsProjectIDEnv is the optional environment variable to set the default Scaleway project ID
+	// for DNS operations. Useful when DNS zones are managed in a different project than the cluster.
+	// Can be overridden per-service with the scw-loadbalancer-dns-project-id annotation.
+	dnsProjectIDEnv = "SCW_DNS_PROJECT_ID"
 )
 
 type cloud struct {
