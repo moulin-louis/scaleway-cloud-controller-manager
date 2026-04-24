@@ -107,7 +107,7 @@ func newLoadbalancers(client *client, defaultLBType, pnID string) *loadbalancers
 		client:        client,
 		defaultLBType: lbType,
 		pnID:          pnID,
-		dnsProjectID:  os.Getenv("SCW_DNS_PROJECT_ID"),
+		dnsProjectID:  os.Getenv(dnsProjectIDEnv),
 	}
 }
 
@@ -1374,7 +1374,6 @@ func servicePortToBackend(service *v1.Service, loadbalancer *scwlb.LB, port v1.S
 	return backend, nil
 }
 
-// serviceToLB converts a service definition to a list of load balancer frontends and backends
 // serviceToLB converts a service definition to frontend and backend specs.
 // dnsCertID is the auto-managed certificate ID to include in every frontend (may be "").
 func serviceToLB(service *v1.Service, loadbalancer *scwlb.LB, nodeIPs []string, dnsCertID string) (map[int32]*scwlb.Frontend, map[int32]*scwlb.Backend, error) {

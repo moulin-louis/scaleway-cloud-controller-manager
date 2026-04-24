@@ -48,14 +48,14 @@ func (l *loadbalancers) ensureDNSRecord(ctx context.Context, service *v1.Service
 		return fmt.Errorf("failed to list DNS records in zone %q: %w", zone, err)
 	}
 
-	for _, record := range resp.Records {
-		if record.Data == lbIP {
+	if len(resp.Records) > 0 {
+		if resp.Records[0].Data == lbIP {
 			klog.V(4).Infof("DNS A record %s -> %s already up to date", fqdn, lbIP)
 			return nil
 		}
 		// Update existing record to new IP
-		klog.V(3).Infof("updating DNS A record %s: %s -> %s", fqdn, record.Data, lbIP)
-		_, err := l.domain.UpdateDNSZoneRecords(&scwdomain.UpdateDNSZoneRecordsRequest{
+		klog.V(3).Infof("updating DNS A record %s: %s -> %s", fqdn, resp.Records[0].Data, lbIP)
+		_, err = l.domain.UpdateDNSZoneRecords(&scwdomain.UpdateDNSZoneRecordsRequest{
 			DNSZone: zone,
 			Changes: []*scwdomain.RecordChange{
 				{Set: &scwdomain.RecordChangeSet{
@@ -209,6 +209,17 @@ func (l *loadbalancers) ensureManagedCertificate(ctx context.Context, service *v
 	for _, cert := range listResp.Certificates {
 		if cert.Name != certName {
 			continue
+		}
+		if cert.CommonName != fqdn {
+			// FQDN annotation changed — delete the stale cert and recreate for the new domain.
+			klog.V(3).Infof("managed TLS certificate %s covers %q but service now uses %q, deleting stale cert", cert.ID, cert.CommonName, fqdn)
+			if err := l.api.DeleteCertificate(&scwlb.ZonedAPIDeleteCertificateRequest{
+				Zone:          lb.Zone,
+				CertificateID: cert.ID,
+			}); err != nil {
+				return "", fmt.Errorf("failed to delete stale certificate %s: %w", cert.ID, err)
+			}
+			break
 		}
 		switch cert.Status {
 		case scwlb.CertificateStatusReady:
